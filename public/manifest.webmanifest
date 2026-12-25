@@ -1,0 +1,19 @@
+{
+  "name": "KTVgo Next · Phòng Karaoke 3D Cyberpunk",
+  "short_name": "KTVgo Next",
+  "description": "Phòng karaoke 3D tương tác thời gian thực với sân khấu Cyberpunk Neon, Vocal Studio, gọi đồ ảo và AI Bartender.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#090514",
+  "theme_color": "#090514",
+  "lang": "vi",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

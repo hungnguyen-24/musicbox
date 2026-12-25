@@ -1,0 +1,19 @@
+# @trace: REQ-013
+node_modules
+dist
+tests
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+Dockerfile
+docker-compose.yml
+.dockerignore
+coverage
+.vscode
+.idea
