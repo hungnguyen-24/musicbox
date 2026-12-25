@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpToLine,
   Link2,
@@ -49,7 +49,23 @@ export function SongQueuePanel({
   const [query, setQuery] = useState('');
   const [genre, setGenre] = useState<string>('Tất cả');
   const [customTitle, setCustomTitle] = useState('');
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
+  // @trace: REQ-015 — Synchronous per-action guard to eliminate double-click spam
+  const busyKeysRef = useRef<Set<string>>(new Set());
+
+  const runGuarded = useCallback(async <T,>(key: string, task: () => Promise<T>): Promise<T | undefined> => {
+    if (busyKeysRef.current.has(key)) return undefined;
+    busyKeysRef.current.add(key);
+    setBusyKeys(new Set(busyKeysRef.current));
+    try {
+      return await task();
+    } finally {
+      busyKeysRef.current.delete(key);
+      setBusyKeys(new Set(busyKeysRef.current));
+    }
+  }, []);
+
+  const isBusy = useCallback((key: string) => busyKeys.has(key), [busyKeys]);
 
   const detectedYouTubeId = useMemo(() => {
     const trimmed = query.trim();
@@ -63,35 +79,57 @@ export function SongQueuePanel({
     return searchKaraokeCatalog(query, genre);
   }, [query, genre, detectedYouTubeId]);
 
-  const handleAddCatalog = async (track: CatalogTrack) => {
-    setBusyId(track.youtubeId);
-    try {
-      await onAddTrack({
-        youtubeInput: track.youtubeId,
-        title: track.title,
-        artist: track.artist,
-        genre: track.genre,
-        durationSec: track.durationSec,
-      });
-    } finally {
-      setBusyId(null);
-    }
-  };
+  // @trace: REQ-015 — Guarded queue:add from catalog
+  const handleAddCatalog = useCallback(
+    async (track: CatalogTrack) => {
+      await runGuarded(`add:${track.youtubeId}`, () =>
+        onAddTrack({
+          youtubeInput: track.youtubeId,
+          title: track.title,
+          artist: track.artist,
+          genre: track.genre,
+          durationSec: track.durationSec,
+        })
+      );
+    },
+    [onAddTrack, runGuarded]
+  );
 
-  const handleAddCustomUrl = async () => {
+  // @trace: REQ-015 — Guarded queue:add from pasted YouTube link; keep input on server rejection
+  const handleAddCustomUrl = useCallback(async () => {
     if (!detectedYouTubeId) return;
-    setBusyId('custom');
-    try {
-      await onAddTrack({
+    const result = await runGuarded('add:custom', () =>
+      onAddTrack({
         youtubeInput: detectedYouTubeId,
         title: customTitle.trim() || undefined,
-      });
-      setQuery('');
-      setCustomTitle('');
-    } finally {
-      setBusyId(null);
+      })
+    );
+    if (result === undefined) return;
+    if (result && typeof result === 'object' && 'ok' in result && result.ok === false) {
+      return;
     }
-  };
+    setQuery('');
+    setCustomTitle('');
+  }, [customTitle, detectedYouTubeId, onAddTrack, runGuarded]);
+
+  // @trace: REQ-015 — Guarded skip / prioritize / remove actions
+  const handleSkip = useCallback(() => {
+    void runGuarded('skip', () => onSkipTrack());
+  }, [onSkipTrack, runGuarded]);
+
+  const handlePrioritize = useCallback(
+    (trackId: string) => {
+      void runGuarded(`prioritize:${trackId}`, () => onPrioritizeTrack(trackId));
+    },
+    [onPrioritizeTrack, runGuarded]
+  );
+
+  const handleRemove = useCallback(
+    (trackId: string) => {
+      void runGuarded(`remove:${trackId}`, () => onRemoveTrack(trackId));
+    },
+    [onRemoveTrack, runGuarded]
+  );
 
   return (
     <div className="flex h-full flex-col gap-3 overflow-hidden">
@@ -118,17 +156,23 @@ export function SongQueuePanel({
               type="text"
               value={customTitle}
               onChange={(e) => setCustomTitle(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && detectedYouTubeId) {
+                  e.preventDefault();
+                  void handleAddCustomUrl();
+                }
+              }}
               placeholder="Đặt tên bài hát (tùy chọn)"
               className="w-full rounded-lg border border-white/15 bg-black/40 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
             />
             <button
               type="button"
-              onClick={handleAddCustomUrl}
-              disabled={busyId === 'custom'}
-              className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-cyan-500 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-cyan-400 disabled:opacity-60"
+              onClick={() => void handleAddCustomUrl()}
+              disabled={isBusy('add:custom')}
+              className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-cyan-500 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-60"
             >
               <Plus className="h-3.5 w-3.5" />
-              Thêm link YouTube vào hàng chờ
+              {isBusy('add:custom') ? 'Đang thêm...' : 'Thêm link YouTube vào hàng chờ'}
             </button>
           </div>
         ) : (
@@ -162,10 +206,11 @@ export function SongQueuePanel({
             {currentTrack && (
               <button
                 type="button"
-                onClick={() => onSkipTrack()}
-                className="flex items-center gap-1 rounded-md bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-pink-500/40"
+                disabled={isBusy('skip')}
+                onClick={handleSkip}
+                className="flex items-center gap-1 rounded-md bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-white transition hover:bg-pink-500/40 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                <SkipForward className="h-3 w-3" /> Qua bài
+                <SkipForward className="h-3 w-3" /> {isBusy('skip') ? 'Đang chuyển...' : 'Qua bài'}
               </button>
             )}
           </div>
@@ -216,8 +261,9 @@ export function SongQueuePanel({
                           <button
                             type="button"
                             title="Ưu tiên lên đầu"
-                            onClick={() => onPrioritizeTrack(item.id)}
-                            className="rounded-lg p-1 text-slate-300 hover:bg-cyan-500/20 hover:text-cyan-300"
+                            disabled={isBusy(`prioritize:${item.id}`) || isBusy(`remove:${item.id}`)}
+                            onClick={() => handlePrioritize(item.id)}
+                            className="rounded-lg p-1 text-slate-300 transition hover:bg-cyan-500/20 hover:text-cyan-300 disabled:cursor-not-allowed disabled:opacity-45"
                           >
                             <ArrowUpToLine className="h-3.5 w-3.5" />
                           </button>
@@ -225,8 +271,9 @@ export function SongQueuePanel({
                         <button
                           type="button"
                           title="Xóa khỏi hàng chờ"
-                          onClick={() => onRemoveTrack(item.id)}
-                          className="rounded-lg p-1 text-slate-300 hover:bg-rose-500/20 hover:text-rose-300"
+                          disabled={isBusy(`remove:${item.id}`) || isBusy(`prioritize:${item.id}`)}
+                          onClick={() => handleRemove(item.id)}
+                          className="rounded-lg p-1 text-slate-300 transition hover:bg-rose-500/20 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-45"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -259,11 +306,11 @@ export function SongQueuePanel({
                   </div>
                   <button
                     type="button"
-                    disabled={busyId === track.youtubeId}
-                    onClick={() => handleAddCatalog(track)}
-                    className="shrink-0 rounded-lg bg-gradient-to-r from-pink-500/80 to-purple-500/80 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:brightness-110 disabled:opacity-50"
+                    disabled={isBusy(`add:${track.youtubeId}`)}
+                    onClick={() => void handleAddCatalog(track)}
+                    className="shrink-0 rounded-lg bg-gradient-to-r from-pink-500/80 to-purple-500/80 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    + Chọn
+                    {isBusy(`add:${track.youtubeId}`) ? '...' : '+ Chọn'}
                   </button>
                 </div>
               ))}

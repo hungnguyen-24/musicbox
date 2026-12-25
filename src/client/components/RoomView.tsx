@@ -7,6 +7,7 @@ import {
   Crown,
   ExternalLink,
   FastForward,
+  Gauge,
   ListMusic,
   Lock,
   LogOut,
@@ -17,6 +18,7 @@ import {
   Monitor,
   Pause,
   Play,
+  PlusCircle,
   QrCode,
   Radio,
   Rewind,
@@ -56,9 +58,47 @@ const VirtualBarModal = lazy(() => import('./VirtualBarModal'));
 const CAMERA_KEY = 'ktvgo_camera_preset';
 const PANEL_COLLAPSED_KEY = 'ktvgo_panel_collapsed';
 const PLAYER_MODE_KEY = 'ktvgo_player_mode';
+const QUALITY_MODE_KEY = 'ktvgo_quality_mode';
+const SESSION_TOKEN_KEY = 'ktvgo_session_token';
 
 export type PlayerScreenMode = 'standard' | 'theater' | 'pip';
+export type QualityMode = 'auto' | 'low' | 'high';
 type MobileView = 'stage' | 'queue' | 'chat' | 'members';
+
+const QUALITY_MODE_OPTIONS: ReadonlyArray<{
+  id: QualityMode;
+  label: string;
+  title: string;
+}> = [
+  { id: 'auto', label: 'Tự động', title: 'Tự động cân bằng độ nét & FPS mượt mà' },
+  { id: 'low', label: 'Mượt', title: 'Ưu tiên mượt mà, giảm tải GPU & tiết kiệm pin' },
+  { id: 'high', label: 'Cao', title: 'Đồ họa sắc nét tối đa (DPR cao)' },
+];
+
+/**
+ * Kiểm tra phần tử đang focus có phải ô nhập liệu hay vùng soạn thảo (để bỏ qua phím tắt).
+ */
+// @trace: REQ-015
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (target.isContentEditable) return true;
+  return Boolean(
+    target.closest('[contenteditable=""], [contenteditable="true"], [role="textbox"]')
+  );
+}
+
+/**
+ * Kiểm tra phần tử đang focus có tự xử lý phím Space (button/link) hay không.
+ */
+// @trace: REQ-015
+function isInteractiveControl(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY') return true;
+  return Boolean(target.closest('button, a, [role="button"]'));
+}
 
 const CAMERA_OPTIONS: Array<{ id: CameraPreset; label: string }> = [
   { id: 'stage', label: 'Sân khấu' },
@@ -223,6 +263,16 @@ export function RoomView({ roomCode, user, initialSnapshot, onExit }: RoomViewPr
     if (saved === 'standard' || saved === 'theater' || saved === 'pip') return saved;
     return 'standard';
   });
+  // @trace: REQ-015 — Persisted 3D graphics quality mode selector
+  const [qualityMode, setQualityMode] = useState<QualityMode>(() => {
+    const saved =
+      typeof window !== 'undefined' ? window.localStorage.getItem(QUALITY_MODE_KEY) : null;
+    if (saved === 'auto' || saved === 'low' || saved === 'high') return saved;
+    return 'auto';
+  });
+  const [isSkipping, setIsSkipping] = useState(false);
+  const [recoveryCreating, setRecoveryCreating] = useState(false);
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'queue' | 'chat' | 'members'>('queue');
   const [mobileView, setMobileView] = useState<MobileView>('stage');
   const [inviteOpen, setInviteOpen] = useState(false);
@@ -243,6 +293,10 @@ export function RoomView({ roomCode, user, initialSnapshot, onExit }: RoomViewPr
   const ytReadyRef = useRef(false);
   const loadedVideoIdRef = useRef<string | null>(null);
   const autoAdvancedTrackIdRef = useRef<string | null>(null);
+  const skipInFlightRef = useRef(false);
+  const skipCooldownTimerRef = useRef<number | null>(null);
+  const leavingRef = useRef(false);
+  const creatingRecoveryRef = useRef(false);
 
   const socket = useRoomSocket(roomCode, user);
   const room = socket.room ?? initialSnapshot ?? null;
@@ -281,6 +335,7 @@ export function RoomView({ roomCode, user, initialSnapshot, onExit }: RoomViewPr
     currentTrack ? { id: currentTrack.id, title: currentTrack.title } : null
   );
   const submittedTrackIdRef = useRef<string | null>(null);
+  const scoringEnabledRef = useRef(vocal.scoringEnabled);
   const buildScoreReportRef = useRef(vocal.buildScoreReport);
   const resetVocalScoreRef = useRef(vocal.resetVocalScore);
   const emitScoreReportRef = useRef(socket.emitScoreReport);
@@ -294,6 +349,7 @@ export function RoomView({ roomCode, user, initialSnapshot, onExit }: RoomViewPr
     musicVolumeRef.current = musicVolume;
     emitNextTrackRef.current = socket.emitNextTrack;
     emitSyncPlaybackRef.current = socket.emitSyncPlayback;
+    scoringEnabledRef.current = vocal.scoringEnabled;
     buildScoreReportRef.current = vocal.buildScoreReport;
     resetVocalScoreRef.current = vocal.resetVocalScore;
     emitScoreReportRef.current = socket.emitScoreReport;
@@ -305,14 +361,24 @@ export function RoomView({ roomCode, user, initialSnapshot, onExit }: RoomViewPr
     musicVolume,
     socket.emitNextTrack,
     socket.emitSyncPlayback,
+    vocal.scoringEnabled,
     vocal.buildScoreReport,
     vocal.resetVocalScore,
     socket.emitScoreReport,
   ]);
 
+  // Dismiss any visible scorecard immediately when user turns scoring OFF
+  // @trace: REQ-014
+  useEffect(() => {
+    if (!vocal.scoringEnabled) {
+      socket.dismissScoreReport();
+    }
+  }, [vocal.scoringEnabled, socket.dismissScoreReport]);
+
   // @trace: REQ-014 — Submit scorecard to everyone in room
   const submitTrackScore = useCallback(
     (track: { id: string; title: string } | null) => {
+      if (!scoringEnabledRef.current) return;
       if (!track || submittedTrackIdRef.current === track.id) return;
       const report = buildScoreReportRef.current({
         userId: user.id,
@@ -336,6 +402,7 @@ export function RoomView({ roomCode, user, initialSnapshot, onExit }: RoomViewPr
 
   // @trace: REQ-014 — Manual one-click scorecard showcase
   const handleFinishScoring = useCallback(() => {
+    if (!scoringEnabledRef.current) return;
     if (!currentTrack) return;
     if (submittedTrackIdRef.current === currentTrack.id) {
       // Allow re-sharing updated score if singer kept singing longer
@@ -344,16 +411,16 @@ export function RoomView({ roomCode, user, initialSnapshot, onExit }: RoomViewPr
     submitTrackScore({ id: currentTrack.id, title: currentTrack.title });
   }, [currentTrack, submitTrackScore]);
 
-  // Trigger 3D stage fireworks when any singer achieves >= 80/100
+  // Trigger 3D stage fireworks when any singer achieves >= 80/100 (only while scoring is enabled)
   // @trace: REQ-014
   useEffect(() => {
     const report = socket.latestScoreReport;
-    if (!report || report.id === lastCelebratedReportIdRef.current) return;
+    if (!vocal.scoringEnabled || !report || report.id === lastCelebratedReportIdRef.current) return;
     lastCelebratedReportIdRef.current = report.id;
     if (report.score >= 80) {
       setCelebrationNonce((n) => n + 1);
     }
-  }, [socket.latestScoreReport]);
+  }, [socket.latestScoreReport, vocal.scoringEnabled]);
 
   const handleVideoEnded = useCallback(() => {
     const trackId = currentTrackIdRef.current;
@@ -803,6 +870,101 @@ export function RoomView({ roomCode, user, initialSnapshot, onExit }: RoomViewPr
     void socket.emitSyncPlayback({ isPlaying: nextPlaying, positionSec: currentPos });
   }, [isPlaying, socket]);
 
+  // @trace: REQ-015 — Guard against double-click spam on nextTrack / skip actions
+  const handleSkipTrack = useCallback(async () => {
+    if (skipInFlightRef.current) return;
+    skipInFlightRef.current = true;
+    setIsSkipping(true);
+    try {
+      return await emitNextTrackRef.current();
+    } finally {
+      if (skipCooldownTimerRef.current !== null) {
+        window.clearTimeout(skipCooldownTimerRef.current);
+      }
+      skipCooldownTimerRef.current = window.setTimeout(() => {
+        skipInFlightRef.current = false;
+        setIsSkipping(false);
+        skipCooldownTimerRef.current = null;
+      }, 400);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (skipCooldownTimerRef.current !== null) {
+        window.clearTimeout(skipCooldownTimerRef.current);
+      }
+    };
+  }, []);
+
+  // @trace: REQ-015 — 1-click recovery when room code expired/deleted (joinError)
+  const handleCreateNewRoomFromError = useCallback(async () => {
+    if (creatingRecoveryRef.current) return;
+    creatingRecoveryRef.current = true;
+    setRecoveryCreating(true);
+    setRecoveryError(null);
+    try {
+      let token: string | null = null;
+      try {
+        token = window.localStorage.getItem(SESSION_TOKEN_KEY);
+      } catch {
+        // ignore storage errors
+      }
+      let activeUser = user;
+      const authRes = await fetch('/api/auth/guest', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: user.name,
+          gender: user.gender,
+          color: user.color,
+        }),
+      });
+      const authData = await authRes.json().catch(() => null);
+      if (authRes.ok && authData?.ok && authData.user) {
+        activeUser = authData.user as GuestUser;
+        if (typeof authData.token === 'string' && authData.token.trim()) {
+          const nextToken = authData.token.trim();
+          token = nextToken;
+          try {
+            window.localStorage.setItem(SESSION_TOKEN_KEY, nextToken);
+          } catch {
+            // ignore storage errors
+          }
+        }
+      }
+
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers['x-session-token'] = token;
+
+      const roomRes = await fetch('/api/rooms', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers,
+        body: JSON.stringify({
+          name: `Phòng VIP của ${activeUser.name}`,
+          hostName: activeUser.name,
+          hostGender: activeUser.gender,
+          hostColor: activeUser.color,
+        }),
+      });
+      const roomData = await roomRes.json().catch(() => null);
+      if (!roomRes.ok || !roomData?.ok || !roomData?.room?.code) {
+        setRecoveryError(
+          roomData?.error?.message || 'Không tạo được phòng mới lúc này. Hãy thử quay về trang chủ nhé!'
+        );
+        return;
+      }
+      window.location.assign(`/room/${encodeURIComponent(roomData.room.code)}`);
+    } catch {
+      setRecoveryError('Không kết nối được máy chủ. Vui lòng kiểm tra mạng và thử lại.');
+    } finally {
+      creatingRecoveryRef.current = false;
+      setRecoveryCreating(false);
+    }
+  }, [user]);
+
   useEffect(() => {
     if (socket.forceMuted && vocal.isMicActive) {
       vocal.forceMute();
@@ -833,21 +995,53 @@ export function RoomView({ roomCode, user, initialSnapshot, onExit }: RoomViewPr
     }
   }, [playerMode]);
 
-  // Keyboard shortcuts: M = toggle mic, C = toggle side panel
-  // @trace: REQ-010
+  // @trace: REQ-015 — Persist graphics quality mode preference
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(QUALITY_MODE_KEY, qualityMode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [qualityMode]);
+
+  // Stable refs so keyboard shortcut listener does not re-bind on every mic VU frame
+  const toggleMicRef = useRef(vocal.toggleMic);
+  const forceMutedRef = useRef(socket.forceMuted);
+  const togglePlayRef = useRef(handleTogglePlayClick);
+  const hasOverlayModalRef = useRef(false);
+  useEffect(() => {
+    toggleMicRef.current = vocal.toggleMic;
+    forceMutedRef.current = socket.forceMuted;
+    togglePlayRef.current = handleTogglePlayClick;
+    hasOverlayModalRef.current = inviteOpen || barOpen || aiOpen || legalOpen;
+  }, [vocal.toggleMic, socket.forceMuted, handleTogglePlayClick, inviteOpen, barOpen, aiOpen, legalOpen]);
+
+  // Keyboard shortcuts: M = toggle mic, C = toggle side panel, Space = play/pause
+  // Strictly ignores INPUT, TEXTAREA, SELECT, contentEditable, modifier combos, and key repeat.
+  // @trace: REQ-010, REQ-015
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isEditableTarget(e.target)) return;
       if (e.key === 'm' || e.key === 'M') {
-        void vocal.toggleMic();
+        if (!forceMutedRef.current) {
+          void toggleMicRef.current();
+        }
       } else if (e.key === 'c' || e.key === 'C') {
-        setPanelCollapsed((prev) => !prev);
+        if (!hasOverlayModalRef.current) {
+          setPanelCollapsed((prev) => !prev);
+        }
+      } else if (e.code === 'Space' || e.key === ' ') {
+        if (hasOverlayModalRef.current || isInteractiveControl(e.target)) return;
+        if (currentTrackIdRef.current) {
+          e.preventDefault();
+          togglePlayRef.current();
+        }
       }
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [vocal]);
+  }, []);
 
   const stageAudioLevel = vocal.isMicActive
     ? vocal.micLevel
@@ -866,6 +1060,8 @@ export function RoomView({ roomCode, user, initialSnapshot, onExit }: RoomViewPr
   };
 
   const handleLeave = () => {
+    if (leavingRef.current) return;
+    leavingRef.current = true;
     vocal.forceMute();
     socket.leaveRoom();
     onExit();
@@ -875,6 +1071,22 @@ export function RoomView({ roomCode, user, initialSnapshot, onExit }: RoomViewPr
     setLegalTab(tab);
     setLegalOpen(true);
   };
+
+  const embedOrigin = typeof window !== 'undefined' ? encodeURIComponent(window.location.origin) : '';
+  const isMountedOnStage3D =
+    showPlayer && Boolean(currentTrack) && playerMode === 'standard' && mobileView === 'stage';
+
+  // @trace: REQ-015 — Always call hook before early return (fixes Rules-of-Hooks crash on kick/joinError)
+  // Reset inline matrix3d transforms when leaving 3D stage screen mode (Theater / PiP / Hidden)
+  useEffect(() => {
+    const el = stageScreenOverlayRef.current;
+    if (!el) return;
+    if (!isMountedOnStage3D) {
+      el.style.transform = '';
+      el.style.opacity = '';
+      el.style.pointerEvents = '';
+    }
+  }, [isMountedOnStage3D, playerMode, showPlayer, mobileView]);
 
   if (socket.kickedReason || socket.joinError) {
     return (
@@ -887,32 +1099,36 @@ export function RoomView({ roomCode, user, initialSnapshot, onExit }: RoomViewPr
             {socket.kickedReason ? 'Đã rời khỏi phòng VIP' : 'Không thể vào phòng'}
           </h2>
           <p className="text-sm text-slate-300">{socket.kickedReason || socket.joinError}</p>
-          <button
-            type="button"
-            onClick={onExit}
-            className="w-full rounded-xl bg-gradient-to-r from-pink-500 to-cyan-500 py-3 text-sm font-bold text-white"
-          >
-            Quay về trang chủ
-          </button>
+          {recoveryError && (
+            <div className="rounded-xl border border-rose-500/40 bg-rose-500/15 px-3 py-2 text-xs text-rose-100">
+              {recoveryError}
+            </div>
+          )}
+          {/* @trace: REQ-015 — 1-click recovery CTA on expired/deleted room joinError */}
+          <div className="space-y-2.5 pt-1">
+            {socket.joinError && !socket.kickedReason && (
+              <button
+                type="button"
+                disabled={recoveryCreating}
+                onClick={() => void handleCreateNewRoomFromError()}
+                className="neon-glow-cyan flex w-full items-center justify-center gap-2 rounded-xl border border-cyan-300/60 bg-cyan-500/20 py-3 text-sm font-bold text-cyan-100 transition hover:bg-cyan-500/30 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <PlusCircle className="h-4 w-4 text-cyan-300" />
+                <span>{recoveryCreating ? 'Đang tạo phòng mới...' : 'Tạo phòng mới ngay'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onExit}
+              className="w-full rounded-xl bg-gradient-to-r from-pink-500 to-cyan-500 py-3 text-sm font-bold text-white transition hover:brightness-110"
+            >
+              Quay về trang chủ
+            </button>
+          </div>
         </div>
       </div>
     );
   }
-
-  const embedOrigin = typeof window !== 'undefined' ? encodeURIComponent(window.location.origin) : '';
-  const isMountedOnStage3D =
-    showPlayer && Boolean(currentTrack) && playerMode === 'standard' && mobileView === 'stage';
-
-  // Reset inline matrix3d transforms when leaving 3D stage screen mode (Theater / PiP / Hidden)
-  useEffect(() => {
-    const el = stageScreenOverlayRef.current;
-    if (!el) return;
-    if (!isMountedOnStage3D) {
-      el.style.transform = '';
-      el.style.opacity = '';
-      el.style.pointerEvents = '';
-    }
-  }, [isMountedOnStage3D, playerMode, showPlayer, mobileView]);
 
   const renderPanelContent = (tab: 'queue' | 'chat' | 'members') => (
     <>
@@ -925,7 +1141,7 @@ export function RoomView({ roomCode, user, initialSnapshot, onExit }: RoomViewPr
           onAddTrack={socket.emitAddTrack}
           onRemoveTrack={socket.emitRemoveTrack}
           onPrioritizeTrack={socket.emitPrioritizeTrack}
-          onSkipTrack={socket.emitNextTrack}
+          onSkipTrack={handleSkipTrack}
         />
       )}
 
@@ -1008,6 +1224,7 @@ export function RoomView({ roomCode, user, initialSnapshot, onExit }: RoomViewPr
           stageScreenElementRef={stageScreenOverlayRef}
           stageScreenActive={isMountedOnStage3D}
           celebrationNonce={celebrationNonce}
+          qualityMode={qualityMode}
         />
       </div>
 
@@ -1052,10 +1269,11 @@ export function RoomView({ roomCode, user, initialSnapshot, onExit }: RoomViewPr
                 <div className="flex flex-wrap items-center justify-center gap-3">
                   <button
                     type="button"
-                    onClick={() => socket.emitNextTrack()}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 px-4 py-2 text-sm font-bold text-white hover:brightness-110"
+                    disabled={isSkipping}
+                    onClick={() => void handleSkipTrack()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 px-4 py-2 text-sm font-bold text-white hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-60"
                   >
-                    <SkipForward className="h-4 w-4" /> Qua bài khác
+                    <SkipForward className="h-4 w-4" /> {isSkipping ? 'Đang chuyển...' : 'Qua bài khác'}
                   </button>
                   <a
                     href={`https://www.youtube.com/watch?v=${currentTrack.youtubeId}`}
@@ -1283,23 +1501,56 @@ export function RoomView({ roomCode, user, initialSnapshot, onExit }: RoomViewPr
               mobileView !== 'stage' ? 'hidden md:flex' : 'flex'
             }`}
           >
-            {/* Camera Presets */}
-            <div className="glass-panel flex w-fit max-w-full items-center gap-0.5 overflow-x-auto rounded-full p-1 cyber-scrollbar">
-              <Camera className="ml-2 mr-0.5 h-3.5 w-3.5 shrink-0 text-cyan-400" />
-              {CAMERA_OPTIONS.map((cam) => (
-                <button
-                  key={cam.id}
-                  type="button"
-                  onClick={() => setCameraPreset(cam.id)}
-                  className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
-                    cameraPreset === cam.id
-                      ? 'bg-gradient-to-r from-cyan-400 to-purple-500 text-slate-950'
-                      : 'text-slate-200 hover:text-white'
-                  }`}
-                >
-                  {cam.label}
-                </button>
-              ))}
+            {/* Camera Presets + Compact 3D Graphics Mode Selector */}
+            <div className="flex max-w-full flex-wrap items-center gap-1.5">
+              <div className="glass-panel flex w-fit max-w-full items-center gap-0.5 overflow-x-auto rounded-full p-1 cyber-scrollbar">
+                <Camera className="ml-2 mr-0.5 h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                {CAMERA_OPTIONS.map((cam) => (
+                  <button
+                    key={cam.id}
+                    type="button"
+                    onClick={() => setCameraPreset(cam.id)}
+                    className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                      cameraPreset === cam.id
+                        ? 'bg-gradient-to-r from-cyan-400 to-purple-500 text-slate-950'
+                        : 'text-slate-200 hover:text-white'
+                    }`}
+                  >
+                    {cam.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* @trace: REQ-015 — Compact graphics quality selector (auto/low/high) */}
+              <div
+                role="group"
+                aria-label="Chất lượng đồ họa 3D"
+                className="glass-panel flex w-fit max-w-full items-center gap-0.5 overflow-x-auto rounded-full p-1 cyber-scrollbar"
+              >
+                <Gauge className="ml-2 mr-0.5 h-3.5 w-3.5 shrink-0 text-pink-400" />
+                <span className="hidden pr-1 text-[10px] font-semibold text-slate-300 sm:inline">
+                  Đồ họa
+                </span>
+                {QUALITY_MODE_OPTIONS.map((opt) => {
+                  const active = qualityMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      title={opt.title}
+                      aria-pressed={active}
+                      onClick={() => setQualityMode(opt.id)}
+                      className={`shrink-0 whitespace-nowrap rounded-full px-2 py-1 text-[10px] font-semibold transition sm:text-[11px] ${
+                        active
+                          ? 'bg-gradient-to-r from-pink-500 to-purple-500 text-white shadow-[0_0_10px_rgba(236,72,153,0.4)]'
+                          : 'text-slate-200 hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Compact Now Playing Control Pill (video itself is mounted on the giant 3D LED Stage Screen!) */}
@@ -1347,9 +1598,10 @@ export function RoomView({ roomCode, user, initialSnapshot, onExit }: RoomViewPr
                     </button>
                     <button
                       type="button"
-                      onClick={() => socket.emitNextTrack()}
+                      disabled={isSkipping}
+                      onClick={() => void handleSkipTrack()}
                       aria-label="Qua bài tiếp theo"
-                      className="rounded-lg bg-white/10 p-1.5 text-white hover:bg-pink-500/35"
+                      className="rounded-lg bg-white/10 p-1.5 text-white transition hover:bg-pink-500/35 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <SkipForward className="h-3.5 w-3.5" />
                     </button>
@@ -1576,7 +1828,7 @@ export function RoomView({ roomCode, user, initialSnapshot, onExit }: RoomViewPr
 
       {/* Broadcast Vocal Score Result Modal (REQ-014) */}
       <VocalScoreModal
-        report={socket.latestScoreReport}
+        report={vocal.scoringEnabled ? socket.latestScoreReport : null}
         onClose={socket.dismissScoreReport}
       />
 

@@ -1,11 +1,17 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import * as THREE from 'three';
+import {
+  createAvatarInstance,
+  type AvatarInstance,
+} from '../three/avatarLoader';
 import type {
   CameraPreset,
   Participant,
   ReactionEvent,
   TableOrder,
 } from '../../shared/types';
+
+export type StageQualityMode = 'auto' | 'low' | 'high';
 
 export interface Stage3DProps {
   participants: Participant[];
@@ -23,6 +29,8 @@ export interface Stage3DProps {
   stageScreenActive?: boolean;
   // Fireworks burst trigger when a singer achieves high vocal score (REQ-014)
   celebrationNonce?: number;
+  // Graphics quality mode ('auto' adaptive, 'low' battery/smooth, 'high' crisp full FX) (REQ-015)
+  qualityMode?: StageQualityMode;
 }
 
 const STAGE_SCREEN_WIDTH_PX = 960;
@@ -327,282 +335,8 @@ function drawLedMarquee(
   ctx.restore();
 }
 
-function createNameplateSprite(
-  name: string,
-  isHost: boolean,
-  isMicOpen: boolean,
-  color: string
-): THREE.Sprite {
-  const canvas = document.createElement('canvas');
-  canvas.width = 320;
-  canvas.height = 72;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    // Pill background
-    ctx.fillStyle = 'rgba(9, 5, 20, 0.84)';
-    ctx.strokeStyle = isMicOpen ? '#22d3ee' : color;
-    ctx.lineWidth = isMicOpen ? 5 : 4;
-    const x = 16;
-    const y = 12;
-    const w = 288;
-    const h = 48;
-    const r = 24;
-    ctx.beginPath();
-    ctx.moveTo(x + r, y);
-    ctx.lineTo(x + w - r, y);
-    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-    ctx.lineTo(x + w, y + h - r);
-    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-    ctx.lineTo(x + r, y + h);
-    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-    ctx.lineTo(x, y + r);
-    ctx.quadraticCurveTo(x, y, x + r, y);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = 'bold 25px Inter, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    const prefix = `${isMicOpen ? '🎤 ' : ''}${isHost ? '👑 ' : ''}`;
-    const label = `${prefix}${name}`.slice(0, 18);
-    ctx.fillText(label, 160, 37);
-  }
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.needsUpdate = true;
-  const material = new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false });
-  const sprite = new THREE.Sprite(material);
-  sprite.scale.set(2.05, 0.46, 1);
-  return sprite;
-}
-
-/**
- * Tạo model nhân vật 3D có khớp tay/chân rõ ràng:
- * - Mở mic (`!p.isMuted`): Đứng tại chỗ trước ghế sofa của mình, tay phải giơ cầm mic phát sáng
- * - Tắt mic (`p.isMuted`): Ngồi thư giãn tại đúng ghế sofa quanh bàn uống nước VIP
- */
-// @trace: REQ-003, REQ-005
-function createAvatarGroup(p: Participant): THREE.Group {
-  const group = new THREE.Group();
-  const neonColor = new THREE.Color(p.color || '#ec4899');
-  const isMicOpen = !p.isMuted;
-
-  const bodyMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#1a1033'),
-    emissive: neonColor,
-    emissiveIntensity: isMicOpen ? 0.68 : 0.34,
-    metalness: 0.55,
-    roughness: 0.28,
-  });
-  const limbMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#160d2c'),
-    emissive: neonColor,
-    emissiveIntensity: isMicOpen ? 0.3 : 0.18,
-    metalness: 0.45,
-    roughness: 0.38,
-  });
-  const headMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#f1f5f9'),
-    emissive: neonColor,
-    emissiveIntensity: 0.18,
-    roughness: 0.35,
-  });
-  const neonBasic = new THREE.MeshBasicMaterial({ color: neonColor });
-
-  if (isMicOpen) {
-    // --- STANDING IN PLACE AT VIP SOFA (MIC ON) ---
-    const ringGeo = new THREE.RingGeometry(0.46, 0.65, 32);
-    ringGeo.rotateX(-Math.PI / 2);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: neonColor,
-      transparent: true,
-      opacity: 0.9,
-      side: THREE.DoubleSide,
-    });
-    const ring = new THREE.Mesh(ringGeo, ringMat);
-    ring.position.y = 0.03;
-    ring.name = 'singRing';
-    group.add(ring);
-
-    // Upright legs
-    const legGeo = new THREE.CapsuleGeometry(0.1, 0.52, 6, 12);
-    const leftLeg = new THREE.Mesh(legGeo, limbMat);
-    leftLeg.position.set(-0.14, 0.38, 0);
-    const rightLeg = new THREE.Mesh(legGeo, limbMat);
-    rightLeg.position.set(0.14, 0.38, 0);
-    group.add(leftLeg, rightLeg);
-
-    // Upright torso
-    const torsoGeo =
-      p.gender === 'female'
-        ? new THREE.ConeGeometry(0.36, 0.78, 16)
-        : new THREE.CapsuleGeometry(0.24, 0.44, 8, 16);
-    const torso = new THREE.Mesh(torsoGeo, bodyMat);
-    torso.position.y = 1.05;
-    group.add(torso);
-
-    // Glowing shoulder stripe
-    const stripeGeo = new THREE.TorusGeometry(0.28, 0.03, 8, 24);
-    stripeGeo.rotateX(Math.PI / 2);
-    const stripe = new THREE.Mesh(stripeGeo, neonBasic);
-    stripe.position.y = 1.32;
-    group.add(stripe);
-
-    // Left arm relaxed
-    const leftArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.07, 0.38, 6, 10), limbMat);
-    leftArm.position.set(-0.34, 1.08, 0.04);
-    leftArm.rotation.z = 0.22;
-    group.add(leftArm);
-
-    // Right arm raised holding glowing microphone
-    const rightArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.07, 0.38, 6, 10), limbMat);
-    rightArm.position.set(0.3, 1.24, 0.2);
-    rightArm.rotation.set(-0.95, 0, -0.25);
-    group.add(rightArm);
-
-    const micStick = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.03, 0.025, 0.3, 10),
-      new THREE.MeshBasicMaterial({ color: '#22d3ee' })
-    );
-    micStick.position.set(0.24, 1.44, 0.38);
-    micStick.rotation.x = Math.PI / 4;
-    const micHead = new THREE.Mesh(
-      new THREE.SphereGeometry(0.06, 12, 12),
-      new THREE.MeshBasicMaterial({ color: '#ec4899' })
-    );
-    micHead.position.set(0.24, 1.54, 0.48);
-    group.add(micStick, micHead);
-
-    // Head & cyber visor
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.25, 20, 20), headMat);
-    head.position.y = 1.68;
-    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.08, 0.12), neonBasic);
-    visor.position.set(0, 1.7, 0.2);
-    group.add(head, visor);
-
-    if (p.isHost) {
-      const crown = new THREE.Mesh(
-        new THREE.ConeGeometry(0.16, 0.22, 5),
-        new THREE.MeshStandardMaterial({
-          color: '#facc15',
-          emissive: '#f59e0b',
-          emissiveIntensity: 0.7,
-          metalness: 0.9,
-          roughness: 0.15,
-        })
-      );
-      crown.position.y = 2.04;
-      group.add(crown);
-    }
-
-    const label = createNameplateSprite(p.name, p.isHost, true, p.color || '#ec4899');
-    label.position.y = p.isHost ? 2.5 : 2.3;
-    group.add(label);
-
-    group.userData = {
-      isMicOpen: true,
-      isSinging: p.isSinging,
-      micLevel: p.micLevel,
-      baseY: 0,
-    };
-  } else {
-    // --- SEATED ON VIP SOFA (MIC OFF) ---
-    const ringGeo = new THREE.RingGeometry(0.32, 0.46, 24);
-    ringGeo.rotateX(-Math.PI / 2);
-    const ring = new THREE.Mesh(
-      ringGeo,
-      new THREE.MeshBasicMaterial({
-        color: neonColor,
-        transparent: true,
-        opacity: 0.28,
-        side: THREE.DoubleSide,
-      })
-    );
-    ring.position.set(0, 0.03, 0.24);
-    group.add(ring);
-
-    // Seated torso resting on sofa cushion (y ≈ 0.48)
-    const torsoGeo =
-      p.gender === 'female'
-        ? new THREE.ConeGeometry(0.34, 0.66, 16)
-        : new THREE.CapsuleGeometry(0.23, 0.34, 8, 16);
-    const torso = new THREE.Mesh(torsoGeo, bodyMat);
-    torso.position.set(0, 0.78, -0.02);
-    group.add(torso);
-
-    // Glowing shoulder stripe
-    const stripeGeo = new THREE.TorusGeometry(0.26, 0.028, 8, 24);
-    stripeGeo.rotateX(Math.PI / 2);
-    const stripe = new THREE.Mesh(stripeGeo, neonBasic);
-    stripe.position.set(0, 1.04, -0.02);
-    group.add(stripe);
-
-    // Horizontal thighs extending forward over sofa edge
-    const thighGeo = new THREE.CapsuleGeometry(0.095, 0.34, 6, 12);
-    const leftThigh = new THREE.Mesh(thighGeo, limbMat);
-    leftThigh.rotation.x = Math.PI / 2;
-    leftThigh.position.set(-0.14, 0.48, 0.22);
-    const rightThigh = new THREE.Mesh(thighGeo, limbMat);
-    rightThigh.rotation.x = Math.PI / 2;
-    rightThigh.position.set(0.14, 0.48, 0.22);
-    group.add(leftThigh, rightThigh);
-
-    // Vertical lower legs dropping down to the floor
-    const shinGeo = new THREE.CapsuleGeometry(0.085, 0.36, 6, 12);
-    const leftShin = new THREE.Mesh(shinGeo, limbMat);
-    leftShin.position.set(-0.14, 0.24, 0.44);
-    const rightShin = new THREE.Mesh(shinGeo, limbMat);
-    rightShin.position.set(0.14, 0.24, 0.44);
-    group.add(leftShin, rightShin);
-
-    // Relaxed arms resting near lap
-    const armGeo = new THREE.CapsuleGeometry(0.065, 0.3, 6, 10);
-    const leftArm = new THREE.Mesh(armGeo, limbMat);
-    leftArm.position.set(-0.3, 0.82, 0.14);
-    leftArm.rotation.x = -0.55;
-    const rightArm = new THREE.Mesh(armGeo, limbMat);
-    rightArm.position.set(0.3, 0.82, 0.14);
-    rightArm.rotation.x = -0.55;
-    group.add(leftArm, rightArm);
-
-    // Head & cyber visor
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.24, 20, 20), headMat);
-    head.position.set(0, 1.36, 0);
-    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.08, 0.12), neonBasic);
-    visor.position.set(0, 1.38, 0.2);
-    group.add(head, visor);
-
-    if (p.isHost) {
-      const crown = new THREE.Mesh(
-        new THREE.ConeGeometry(0.15, 0.2, 5),
-        new THREE.MeshStandardMaterial({
-          color: '#facc15',
-          emissive: '#f59e0b',
-          emissiveIntensity: 0.7,
-          metalness: 0.9,
-          roughness: 0.15,
-        })
-      );
-      crown.position.set(0, 1.72, 0);
-      group.add(crown);
-    }
-
-    const label = createNameplateSprite(p.name, p.isHost, false, p.color || '#ec4899');
-    label.position.set(0, p.isHost ? 2.12 : 1.94, 0);
-    group.add(label);
-
-    group.userData = {
-      isMicOpen: false,
-      isSinging: false,
-      micLevel: 0,
-      baseY: 0,
-    };
-  }
-
-  return group;
-}
+// Procedural avatar creation moved to src/client/three/avatarLoader.ts (REQ-015)
+// Supports cached rigged humanoid .glb models with smooth in-place stand/sit transitions.
 
 function createOrderProp(order: TableOrder): THREE.Group {
   const group = new THREE.Group();
@@ -829,7 +563,7 @@ function Stage2DFallback({
  * - Adaptive Pixel Ratio throttling & recursive WebGL disposal (zero leaks)
  * - Graceful 2D Canvas fallback nếu thiết bị không có WebGL
  */
-// @trace: REQ-003, REQ-007, REQ-012
+// @trace: REQ-003, REQ-007, REQ-012, REQ-015
 export function Stage3D({
   participants,
   tableOrders,
@@ -842,6 +576,7 @@ export function Stage3D({
   stageScreenElementRef,
   stageScreenActive = false,
   celebrationNonce = 0,
+  qualityMode = 'auto',
 }: Stage3DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [webglFailed, setWebglFailed] = useState(false);
@@ -853,6 +588,7 @@ export function Stage3D({
     previewMode,
     currentTrackTitle,
     stageScreenActive,
+    qualityMode,
   });
 
   useEffect(() => {
@@ -863,13 +599,15 @@ export function Stage3D({
       previewMode,
       currentTrackTitle,
       stageScreenActive,
+      qualityMode,
     };
-  }, [audioLevel, isPlaying, cameraPreset, previewMode, currentTrackTitle, stageScreenActive]);
+  }, [audioLevel, isPlaying, cameraPreset, previewMode, currentTrackTitle, stageScreenActive, qualityMode]);
 
   const stageScreenElRefHolder = useRef(stageScreenElementRef);
   stageScreenElRefHolder.current = stageScreenElementRef;
 
   const avatarGroupRef = useRef<THREE.Group | null>(null);
+  const avatarInstancesRef = useRef<Map<string, AvatarInstance>>(new Map());
   const orderGroupRef = useRef<THREE.Group | null>(null);
   const fireworksTriggerRef = useRef<(() => void) | null>(null);
 
@@ -893,11 +631,11 @@ export function Stage3D({
     }
 
     const maxPixelRatio = Math.min(window.devicePixelRatio || 1, 2);
-    let currentPixelRatio = maxPixelRatio;
+    let currentPixelRatio = liveStateRef.current.qualityMode === 'low' ? 1.0 : maxPixelRatio;
     renderer.setPixelRatio(currentPixelRatio);
     renderer.setSize(container.clientWidth || 1280, container.clientHeight || 720);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.18;
+    renderer.toneMappingExposure = 1.12;
     container.appendChild(renderer.domElement);
 
     const onContextLost = (event: Event) => {
@@ -918,8 +656,22 @@ export function Stage3D({
     );
     camera.position.set(0, 3.1, 8.6);
 
-    // Ambient & Neon Lighting
-    scene.add(new THREE.AmbientLight('#4c1d95', 0.85));
+    // Balanced cinematic lighting: natural sky/ground fill + warm key light + neon accents
+    // Ensures realistic rigged human skin & clothing look vibrant instead of dark/muddy (REQ-015)
+    scene.add(new THREE.AmbientLight('#4c1d95', 0.45));
+    const hemiLight = new THREE.HemisphereLight('#dbeafe', '#3b0764', 1.15);
+    scene.add(hemiLight);
+
+    const keyLight = new THREE.DirectionalLight('#fff1e6', 1.55);
+    keyLight.position.set(3.2, 6.8, 7.8);
+    keyLight.target.position.set(0, 1.4, 0.8);
+    scene.add(keyLight);
+    scene.add(keyLight.target);
+
+    const rimLight = new THREE.DirectionalLight('#67e8f9', 0.65);
+    rimLight.position.set(-4.0, 5.2, -5.5);
+    scene.add(rimLight);
+
     const pinkLight = new THREE.PointLight('#ec4899', 26, 26, 1.4);
     pinkLight.position.set(-5.5, 5.2, -1.5);
     scene.add(pinkLight);
@@ -1272,6 +1024,9 @@ export function Stage3D({
     }
     const dustGeo = new THREE.BufferGeometry();
     dustGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    if (liveStateRef.current.qualityMode === 'low') {
+      dustGeo.setDrawRange(0, Math.floor(particleCount * 0.4));
+    }
     const dust = new THREE.Points(
       dustGeo,
       new THREE.PointsMaterial({ color: '#22d3ee', size: 0.09, transparent: true, opacity: 0.72 })
@@ -1362,10 +1117,12 @@ export function Stage3D({
     const currentLook = new THREE.Vector3(0, 1.8, -4.2);
 
     let lastTime = performance.now();
+    let lastRenderTime = 0;
     let lastMarqueeRedraw = 0;
     let lastMarqueeTitle: string | null | undefined = liveStateRef.current.currentTrackTitle;
     let avgFrameMs = 16.6;
     let lastDprAdjust = performance.now();
+    let lastQualityMode: StageQualityMode = liveStateRef.current.qualityMode;
     let raf = 0;
 
     // Pre-allocated 3D screen corners for zero-GC 60fps homography projection
@@ -1395,30 +1152,60 @@ export function Stage3D({
     const projBR = new THREE.Vector3();
 
     const animate = (now: number) => {
+      const state = liveStateRef.current;
+      const isLowQuality = state.qualityMode === 'low';
+
+      // Gentler frame pacing in 'low' quality mode (~30fps cap) to save GPU/battery
+      if (isLowQuality && now - lastRenderTime < 31) {
+        raf = requestAnimationFrame(animate);
+        return;
+      }
+
       const rawMs = now - lastTime;
       const dt = Math.min(0.05, Math.max(0.001, rawMs * 0.001));
       lastTime = now;
+      lastRenderTime = now;
       const t = now * 0.001;
-      const state = liveStateRef.current;
 
-      // Adaptive pixel ratio scaling to keep long sessions silky smooth
+      // Apply qualityMode changes immediately (DPR, particle count, laser beam count)
+      if (state.qualityMode !== lastQualityMode) {
+        lastQualityMode = state.qualityMode;
+        if (state.qualityMode === 'low') {
+          currentPixelRatio = 1.0;
+          renderer.setPixelRatio(1.0);
+          dustGeo.setDrawRange(0, Math.floor(particleCount * 0.4));
+        } else if (state.qualityMode === 'high') {
+          currentPixelRatio = maxPixelRatio;
+          renderer.setPixelRatio(maxPixelRatio);
+          dustGeo.setDrawRange(0, particleCount);
+        } else {
+          dustGeo.setDrawRange(0, particleCount);
+        }
+      }
+
+      // Adaptive pixel ratio scaling in 'auto' mode (REQ-015)
       avgFrameMs = avgFrameMs * 0.92 + Math.min(100, rawMs) * 0.08;
-      if (now - lastDprAdjust > 2200) {
+      if (state.qualityMode === 'auto' && now - lastDprAdjust > 2200) {
         if (avgFrameMs > 30 && currentPixelRatio > 1.0) {
           currentPixelRatio = Math.max(1.0, currentPixelRatio - 0.25);
           renderer.setPixelRatio(currentPixelRatio);
           lastDprAdjust = now;
+        } else if (avgFrameMs > 38 && currentPixelRatio <= 1.0) {
+          dustGeo.setDrawRange(0, Math.floor(particleCount * 0.55));
+          lastDprAdjust = now;
         } else if (avgFrameMs < 15 && currentPixelRatio < maxPixelRatio) {
           currentPixelRatio = Math.min(maxPixelRatio, currentPixelRatio + 0.25);
           renderer.setPixelRatio(currentPixelRatio);
+          dustGeo.setDrawRange(0, particleCount);
           lastDprAdjust = now;
         }
       }
 
-      // Redraw dynamic LED marquee texture (~15fps or immediately when track title changes)
+      // Redraw dynamic LED marquee texture (~15fps normal, ~8fps low, or immediately on title change)
+      const marqueeIntervalMs = isLowQuality ? 125 : 65;
       if (
         marqueeCtx &&
-        (now - lastMarqueeRedraw > 65 || lastMarqueeTitle !== state.currentTrackTitle)
+        (now - lastMarqueeRedraw > marqueeIntervalMs || lastMarqueeTitle !== state.currentTrackTitle)
       ) {
         lastMarqueeRedraw = now;
         lastMarqueeTitle = state.currentTrackTitle;
@@ -1453,9 +1240,12 @@ export function Stage3D({
       pinkLight.intensity = 22 + state.audioLevel * 18 + Math.sin(t * 2.5) * 4;
       cyanLight.intensity = 22 + state.audioLevel * 18 + Math.cos(t * 2.2) * 4;
 
-      // Rotating cyberpunk disco / laser beams synced to audio energy
+      // Rotating cyberpunk disco / laser beams synced to audio energy (reduced in 'low' mode)
       const laserEnergy = state.isPlaying ? 0.14 + state.audioLevel * 0.22 : 0.08 + state.audioLevel * 0.12;
-      laserBeams.forEach(({ pivot, mat, phase }) => {
+      laserBeams.forEach(({ pivot, mat, phase }, idx) => {
+        const activeBeam = !isLowQuality || idx < 2;
+        pivot.visible = activeBeam;
+        if (!activeBeam) return;
         pivot.rotation.z = Math.sin(t * (0.75 + state.audioLevel * 0.5) + phase) * 0.62;
         pivot.rotation.x = Math.cos(t * 0.55 + phase) * 0.32;
         mat.opacity = laserEnergy + Math.sin(t * 4.2 + phase) * 0.04;
@@ -1476,24 +1266,9 @@ export function Stage3D({
       // Animate floating dust / stars
       dust.rotation.y = t * 0.045;
 
-      // Animate avatars: standing singers bounce energetically; seated guests stay planted with chill sway
-      avatarGroup.children.forEach((child, idx) => {
-        const isMicOpen = Boolean(child.userData.isMicOpen);
-        const isSinging = Boolean(child.userData.isSinging);
-        if (isMicOpen) {
-          const speed = isSinging ? 6.2 : 2.6;
-          const amp = isSinging ? 0.1 + state.audioLevel * 0.1 : 0.03;
-          child.position.y = (child.userData.baseY ?? 0) + Math.abs(Math.sin(t * speed + idx)) * amp;
-          const ring = child.getObjectByName('singRing');
-          if (ring) {
-            const s = 1 + Math.sin(t * 6.5 + idx) * (isSinging ? 0.18 : 0.08);
-            ring.scale.set(s, s, 1);
-          }
-        } else {
-          // Keep seated avatars firmly on the VIP sofa cushion with subtle head/body chill rock
-          child.position.y = 0;
-          child.rotation.z = state.isPlaying ? Math.sin(t * 2.4 + idx * 1.1) * 0.035 : 0;
-        }
+      // Update rigged GLB avatars smoothly IN PLACE (skeletal mixer + stand/sit lerp + beat groove)
+      avatarInstancesRef.current.forEach((inst) => {
+        inst.tick(dt, t, state.audioLevel, state.isPlaying);
       });
 
       // Fireworks update
@@ -1592,7 +1367,12 @@ export function Stage3D({
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
 
-      // Thoroughly dispose every geometry, material, and texture in the entire scene
+      // CRITICAL: Dispose avatar instances FIRST so they remove themselves from scene
+      // and NEVER let disposeObject3D(scene) destroy shared cached GLB template geometries/textures!
+      avatarInstancesRef.current.forEach((inst) => inst.dispose());
+      avatarInstancesRef.current.clear();
+
+      // Thoroughly dispose every stage geometry, material, and texture in the scene
       disposeObject3D(scene);
       marqueeTexture.dispose();
       renderer.dispose();
@@ -1620,31 +1400,40 @@ export function Stage3D({
     .map((o) => o.id)
     .join('|');
 
-  // Sync dynamic 3D avatars: keep each participant at a stable VIP sofa slot
-  // (mic ON -> stand right in front of own seat; mic OFF -> sit back down in the same spot)
-  // @trace: REQ-003, REQ-005
+  // Sync dynamic 3D avatars IN PLACE: never destroy/rebuild an avatar on mic toggle!
+  // Only create for newly joined participants (or gender change) and dispose when someone leaves.
+  // @trace: REQ-003, REQ-005, REQ-015
   useEffect(() => {
     const group = avatarGroupRef.current;
     if (!group) return;
 
-    while (group.children.length > 0) {
-      const old = group.children[0];
-      group.remove(old);
-      disposeObject3D(old);
+    const list = displayParticipantsRef.current;
+    const instances = avatarInstancesRef.current;
+    const activeIds = new Set(list.map((p) => p.id));
+
+    // Remove & dispose instances of participants who left
+    for (const [id, inst] of instances.entries()) {
+      if (!activeIds.has(id)) {
+        inst.dispose();
+        instances.delete(id);
+      }
     }
 
-    const list = displayParticipantsRef.current;
+    // Create new or update existing instances in place
     list.forEach((participant, idx) => {
-      const avatar = createAvatarGroup(participant);
       const slot = SEATED_SLOTS[idx % SEATED_SLOTS.length];
-      if (!participant.isMuted) {
-        avatar.position.set(slot.standX, 0, slot.standZ);
-      } else {
-        avatar.position.set(slot.x, 0, slot.z);
+      const existing = instances.get(participant.id);
+      if (existing && existing.gender === participant.gender) {
+        existing.updateParticipant(participant, slot);
+        return;
       }
-      avatar.rotation.y = slot.rotY;
-      avatar.userData.baseY = 0;
-      group.add(avatar);
+      if (existing) {
+        existing.dispose();
+        instances.delete(participant.id);
+      }
+      const created = createAvatarInstance(participant, slot, idx);
+      instances.set(participant.id, created);
+      group.add(created.group);
     });
   }, [participantsKey]);
 

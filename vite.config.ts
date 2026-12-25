@@ -8,20 +8,30 @@ export default defineConfig({
   build: {
     outDir: 'dist/client',
     emptyOutDir: true,
-    chunkSizeWarningLimit: 550,
+    chunkSizeWarningLimit: 500,
     rollupOptions: {
       output: {
         manualChunks(id) {
           if (!id.includes('node_modules')) return undefined;
-          if (id.includes('three')) return 'three-vendor';
-          if (id.includes('react-dom') || id.includes('react/') || id.includes('scheduler')) {
+          const normalized = id.replace(/\\/g, '/');
+          if (normalized.includes('/three/examples/jsm/')) return 'three-addons';
+          if (normalized.includes('/three/build/three.core')) return 'three-core';
+          if (normalized.includes('/three/')) return 'three-vendor';
+          if (
+            normalized.includes('/react-dom/') ||
+            normalized.includes('/react/') ||
+            normalized.includes('/scheduler/')
+          ) {
             return 'react-vendor';
           }
-          if (id.includes('socket.io-client') || id.includes('engine.io-client')) {
+          if (
+            normalized.includes('/socket.io-client/') ||
+            normalized.includes('/engine.io-client/')
+          ) {
             return 'socket-vendor';
           }
-          if (id.includes('lucide-react')) return 'ui-icons';
-          if (id.includes('qrcode')) return 'qr-vendor';
+          if (normalized.includes('/lucide-react/')) return 'ui-icons';
+          if (normalized.includes('/qrcode/')) return 'qr-vendor';
           return undefined;
         },
       },

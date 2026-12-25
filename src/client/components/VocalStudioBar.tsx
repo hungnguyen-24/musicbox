@@ -51,7 +51,7 @@ export interface VocalStudioBarProps {
  * Micro live + VU Meter + 4 Presets + Chế độ Nhạc Hi-Fi / Chống vọng + Chọn micro (né Bluetooth rè)
  * + Headphone Monitor toggle + Vocal Energy Score + Echo/Gain/Nhạc + 3D Reactions.
  */
-// @trace: REQ-005, REQ-006, REQ-012
+// @trace: REQ-005, REQ-006, REQ-012, REQ-015
 export function VocalStudioBar({
   isMicActive,
   micLevel,
@@ -81,10 +81,13 @@ export function VocalStudioBar({
   const hasProControls = Boolean(onPresetChange || onToggleMonitor || onMicModeChange || onToggleScoring);
   const liveScore = vocalStats?.score ?? vocalScore ?? 0;
   const hasEnoughData = vocalStats ? vocalStats.hasEnoughData : liveScore > 0;
-  const canSubmitScore = Boolean(onFinishScoring && vocalStats && vocalStats.voicedSeconds >= 3);
+  const canSubmitScore = Boolean(
+    scoringEnabled && onFinishScoring && vocalStats && vocalStats.voicedSeconds >= 3
+  );
   const showScoreBadge =
+    scoringEnabled &&
     typeof liveScore === 'number' &&
-    ((scoringEnabled && isMicActive) || hasEnoughData || liveScore > 0);
+    (isMicActive || hasEnoughData || liveScore > 0);
 
   return (
     <div className="relative">
@@ -117,7 +120,7 @@ export function VocalStudioBar({
                       title={p.description}
                       aria-pressed={active}
                       onClick={() => onPresetChange(p.id)}
-                      className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                      className={`whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition active:scale-95 ${
                         active
                           ? 'bg-gradient-to-r from-cyan-400 to-purple-500 text-slate-950 shadow-[0_0_12px_rgba(34,211,238,0.45)]'
                           : 'text-slate-300 hover:bg-white/10 hover:text-white'
@@ -141,7 +144,7 @@ export function VocalStudioBar({
                       ? 'Nhạc Hi-Fi: Tắt xử lý giọng tự động của trình duyệt để nhạc YouTube không bị rè hay nhỏ lại (khuyên dùng với tai nghe)'
                       : 'Chống vọng: Lọc tiếng loa ngoài nhưng có thể giảm nhẹ chất lượng nhạc'
                   }
-                  className={`flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                  className={`flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition active:scale-95 ${
                     micMode === 'hifi'
                       ? 'border border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
                       : 'border border-purple-400/40 bg-purple-500/20 text-purple-200'
@@ -160,7 +163,7 @@ export function VocalStudioBar({
                   onClick={onToggleMonitor}
                   aria-pressed={monitorEnabled}
                   title="Nghe giọng trực tiếp qua tai nghe (Khuyên dùng tai nghe để tránh hú loa)"
-                  className={`flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                  className={`flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition active:scale-95 ${
                     monitorEnabled
                       ? 'border border-amber-400/60 bg-amber-500/20 text-amber-200 shadow-[0_0_10px_rgba(251,191,36,0.3)]'
                       : 'text-slate-300 hover:bg-white/10 hover:text-white'
@@ -180,7 +183,7 @@ export function VocalStudioBar({
                   onClick={onToggleScoring}
                   aria-pressed={scoringEnabled}
                   title="Chấm điểm giọng hát chuẩn 0–100 (phân tích cao độ & độ ổn định ngay cả ở chế độ Mộc)"
-                  className={`flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                  className={`flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition active:scale-95 ${
                     scoringEnabled
                       ? 'border border-amber-400/50 bg-amber-500/20 text-amber-200'
                       : 'text-slate-300 hover:bg-white/10 hover:text-white'
@@ -263,7 +266,10 @@ export function VocalStudioBar({
 
       {/* Compact audio sliders + presets + Hi-Fi + Mic Picker + monitor popover on narrow screens (< lg) */}
       {mobileSlidersOpen && (
-        <div className="glass-panel mb-2 flex flex-col gap-3 rounded-2xl bg-[#0e0722]/95 p-3 lg:hidden">
+        <div
+          id="vocal-mobile-popover"
+          className="glass-panel mb-2 flex flex-col gap-3 rounded-2xl bg-[#0e0722]/95 p-3 lg:hidden"
+        >
           {onPresetChange && (
             <div className="space-y-1.5">
               <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
@@ -296,8 +302,9 @@ export function VocalStudioBar({
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
+                aria-pressed={micMode === 'hifi'}
                 onClick={() => onMicModeChange('hifi')}
-                className={`rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${
+                className={`rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition active:scale-95 ${
                   micMode === 'hifi'
                     ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
                     : 'border-white/10 bg-white/5 text-slate-300'
@@ -307,8 +314,9 @@ export function VocalStudioBar({
               </button>
               <button
                 type="button"
+                aria-pressed={micMode === 'echo-cancel'}
                 onClick={() => onMicModeChange('echo-cancel')}
-                className={`rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${
+                className={`rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition active:scale-95 ${
                   micMode === 'echo-cancel'
                     ? 'border-purple-400/60 bg-purple-500/20 text-purple-200'
                     : 'border-white/10 bg-white/5 text-slate-300'
@@ -448,8 +456,10 @@ export function VocalStudioBar({
           <button
             type="button"
             onClick={() => setMobileSlidersOpen((prev) => !prev)}
+            aria-expanded={mobileSlidersOpen}
+            aria-controls="vocal-mobile-popover"
             aria-label="Chỉnh âm lượng Mic, Echo, Nhạc, Preset & Monitor"
-            className={`flex h-9 w-9 items-center justify-center rounded-xl transition lg:hidden ${
+            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition active:scale-95 lg:hidden ${
               mobileSlidersOpen
                 ? 'bg-cyan-400 text-slate-950'
                 : 'bg-white/10 text-cyan-300 hover:bg-white/20'
@@ -541,7 +551,7 @@ export function VocalStudioBar({
         </div>
 
         {/* Quick 3D Reaction Bar */}
-        <div className="flex items-center gap-1">
+        <div className="flex max-w-full flex-wrap items-center gap-1">
           {ALLOWED_REACTIONS.map((emoji) => (
             <button
               key={emoji}

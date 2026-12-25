@@ -1,6 +1,6 @@
 @import "tailwindcss";
 
-/* @trace: REQ-010, REQ-013 */
+/* @trace: REQ-010, REQ-013, REQ-015 */
 :root {
   --bg-obsidian: #090514;
   --bg-glass: rgba(17, 10, 36, 0.68);
@@ -14,16 +14,37 @@
   box-sizing: border-box;
 }
 
+html {
+  scroll-behavior: smooth;
+}
+
 html,
 body,
 #root {
   min-height: 100%;
+  max-width: 100vw;
   margin: 0;
   padding: 0;
   background-color: var(--bg-obsidian);
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   overflow-x: hidden;
+  overflow-x: clip;
+  overscroll-behavior-x: none;
   -webkit-tap-highlight-color: transparent;
+}
+
+button,
+a,
+select,
+input[type='range'] {
+  touch-action: manipulation;
+}
+
+button:focus-visible,
+a:focus-visible,
+select:focus-visible {
+  outline: 2px solid rgba(34, 211, 238, 0.72);
+  outline-offset: 2px;
 }
 
 .safe-pb {
@@ -46,6 +67,7 @@ body,
   box-shadow:
     0 16px 40px -12px rgba(0, 0, 0, 0.72),
     inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transition: border-color 180ms ease, background-color 180ms ease;
 }
 
 .glass-card {
@@ -53,6 +75,7 @@ body,
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border: 1px solid rgba(168, 85, 247, 0.22);
+  transition: border-color 180ms ease, background-color 180ms ease, transform 180ms ease;
 }
 
 .neon-glow-pink {
@@ -153,4 +176,17 @@ input[type='range'].neon-slider::-moz-range-thumb {
   border: 2px solid #ffffff;
   cursor: pointer;
   box-shadow: 0 0 10px rgba(34, 211, 238, 0.65);
+}
+
+/* @trace: REQ-015 — Respect user motion sensitivity preferences */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .reaction-burst,
+  .mic-pulse-ring {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
 }

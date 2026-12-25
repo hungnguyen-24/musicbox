@@ -32,6 +32,19 @@ export interface VocalPresetConfig {
 }
 
 const BLUETOOTH_MIC_RE = /hands-free|headset|bluetooth|airpods|buds|hfp|ag audio/i;
+const SCORING_ENABLED_KEY = 'ktvgo_scoring_enabled';
+
+function readStoredScoringEnabled(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const raw = window.localStorage.getItem(SCORING_ENABLED_KEY);
+    if (raw === 'false') return false;
+    if (raw === 'true') return true;
+  } catch {
+    // ignore storage failures in private/restricted browsers
+  }
+  return true;
+}
 
 // @trace: REQ-005, REQ-012
 export const VOCAL_PRESETS: VocalPresetConfig[] = [
@@ -171,7 +184,9 @@ export function useVocalAudio(
   const [activeStream, setActiveStream] = useState<MediaStream | null>(null);
   const [micLevel, setMicLevel] = useState(0);
   const [vocalStats, setVocalStats] = useState<VocalLiveStats>(() => createEmptyVocalStats());
-  const [scoringEnabled, setScoringEnabledState] = useState(true);
+  const [scoringEnabled, setScoringEnabledState] = useState<boolean>(() =>
+    readStoredScoringEnabled()
+  );
   const [error, setError] = useState<string | null>(null);
   const [preset, setPresetState] = useState<VocalPresetId>('raw');
   const [monitorEnabled, setMonitorEnabledState] = useState(false);
@@ -861,6 +876,16 @@ export function useVocalAudio(
     (enabled: boolean) => {
       scoringEnabledRef.current = enabled;
       setScoringEnabledState(enabled);
+      try {
+        window.localStorage.setItem(SCORING_ENABLED_KEY, String(enabled));
+      } catch {
+        // ignore storage failures
+      }
+      if (!enabled) {
+        scoringSessionRef.current.reset();
+        lastStatsSignatureRef.current = '';
+        setVocalStats(createEmptyVocalStats());
+      }
       syncAudioPipeline(presetRef.current, monitorEnabledRef.current, enabled);
     },
     [syncAudioPipeline]
@@ -871,6 +896,7 @@ export function useVocalAudio(
   }, [setScoringEnabled]);
 
   const buildScoreReport = useCallback((meta: ScoreReportMeta): VocalScoreReport | null => {
+    if (!scoringEnabledRef.current) return null;
     return scoringSessionRef.current.buildReport(meta);
   }, []);
 

@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   ArrowRight,
@@ -36,10 +36,10 @@ interface PublicMetrics {
   totalOrders?: number;
 }
 
-const GENDER_OPTIONS: Array<{ value: Gender; label: string; emoji: string }> = [
-  { value: 'male', label: 'Nam', emoji: '👦' },
-  { value: 'female', label: 'Nữ', emoji: '👧' },
-  { value: 'neutral', label: 'Khác', emoji: '🌟' },
+const GENDER_OPTIONS: Array<{ value: Gender; label: string; emoji: string; hint: string }> = [
+  { value: 'male', label: 'Nam', emoji: '👦', hint: 'Model người thật 3D' },
+  { value: 'female', label: 'Nữ', emoji: '👧', hint: 'Model người thật 3D' },
+  { value: 'neutral', label: 'Khác', emoji: '🌟', hint: 'Model 3D trung tính' },
 ];
 
 const DEMO_NAMES = ['Khách VIP', 'Minh Khang', 'Hạ Vy', 'Bảo Ngọc', 'Hoàng Sơn', 'Thảo Nhi'];
@@ -109,6 +109,8 @@ export function LandingGate({
   const [error, setError] = useState<string | null>(null);
   const [legalOpen, setLegalOpen] = useState(false);
   const [legalTab, setLegalTab] = useState<LegalTab>('privacy');
+  // @trace: REQ-015 — Synchronous double-click lock across create / join / demo requests
+  const actionInFlightRef = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -142,6 +144,8 @@ export function LandingGate({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    // @trace: REQ-015 — Prevent double-click race conditions on create/join
+    if (actionInFlightRef.current || submitting || demoLoading) return;
     setError(null);
 
     const nameCheck = validateDisplayName(name);
@@ -158,6 +162,7 @@ export function LandingGate({
       }
     }
 
+    actionInFlightRef.current = true;
     setSubmitting(true);
     try {
       const authRes = await fetch('/api/auth/guest', {
@@ -209,6 +214,7 @@ export function LandingGate({
     } catch {
       setError('Không kết nối được máy chủ. Có thể đường link cũ đã hết hạn hoặc mạng đang bị chặn — hãy mở đúng link mới nhất nhé!');
     } finally {
+      actionInFlightRef.current = false;
       setSubmitting(false);
     }
   };
@@ -216,9 +222,11 @@ export function LandingGate({
   /**
    * Vào thử phòng 3D VIP ngay lập tức chỉ với 1 chạm (không cần điền form).
    */
-  // @trace: REQ-001, REQ-002, REQ-010
+  // @trace: REQ-001, REQ-002, REQ-010, REQ-015
   const handleQuickDemo = async () => {
+    if (actionInFlightRef.current || submitting || demoLoading) return;
     setError(null);
+    actionInFlightRef.current = true;
     setDemoLoading(true);
     try {
       const checked = validateDisplayName(name);
@@ -268,11 +276,13 @@ export function LandingGate({
     } catch {
       setError('Không kết nối được máy chủ để vào thử. Có thể đường link cũ đã hết hạn — hãy mở đúng link mới nhất nhé!');
     } finally {
+      actionInFlightRef.current = false;
       setDemoLoading(false);
     }
   };
 
   const quickJoinRoom = (summary: RoomSummary) => {
+    if (actionInFlightRef.current) return;
     setMode('join');
     setRoomCode(summary.code);
     setError(null);
@@ -461,9 +471,13 @@ export function LandingGate({
             </div>
 
             {/* Gender */}
+            {/* @trace: REQ-015 — Clear hint that options load real 3D human models tinted with chosen neon aura */}
             <div className="space-y-1.5">
-              <span className="text-xs font-medium text-slate-200">Nhân vật Avatar 3D</span>
-              <div role="radiogroup" aria-label="Giới tính avatar" className="grid grid-cols-3 gap-2">
+              <div className="flex flex-wrap items-baseline justify-between gap-1">
+                <span className="text-xs font-medium text-slate-200">Nhân vật Avatar 3D</span>
+                <span className="text-[10px] text-cyan-300/85">Model người thật 3D + hào quang neon</span>
+              </div>
+              <div role="radiogroup" aria-label="Giới tính avatar 3D" className="grid grid-cols-3 gap-2">
                 {GENDER_OPTIONS.map((opt) => {
                   const active = gender === opt.value;
                   return (
@@ -472,15 +486,21 @@ export function LandingGate({
                       type="button"
                       role="radio"
                       aria-checked={active}
+                      title={`${opt.label} — ${opt.hint}, tự nhuộm hào quang theo màu neon`}
                       onClick={() => setGender(opt.value)}
-                      className={`flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-sm font-semibold transition ${
+                      className={`flex flex-col items-center justify-center gap-0.5 rounded-xl border px-1.5 py-2 text-center transition ${
                         active
                           ? 'border-cyan-400 bg-cyan-500/20 text-white shadow-inner shadow-cyan-400/25'
                           : 'border-white/10 bg-black/35 text-slate-300 hover:border-white/25'
                       }`}
                     >
-                      <span>{opt.emoji}</span>
-                      <span>{opt.label}</span>
+                      <span className="flex items-center gap-1 whitespace-nowrap text-sm font-semibold">
+                        <span>{opt.emoji}</span>
+                        <span>{opt.label}</span>
+                      </span>
+                      <span className="text-[9px] leading-tight text-slate-300/80">
+                        {opt.value === 'neutral' ? 'Trung tính 3D' : 'Người thật 3D'}
+                      </span>
                     </button>
                   );
                 })}
@@ -489,7 +509,10 @@ export function LandingGate({
 
             {/* Neon Color Swatches */}
             <div className="space-y-1.5">
-              <span className="text-xs font-medium text-slate-200">Màu Neon Avatar</span>
+              <div className="flex flex-wrap items-baseline justify-between gap-1">
+                <span className="text-xs font-medium text-slate-200">Màu hào quang Neon</span>
+                <span className="text-[10px] text-slate-400">Nhuộm vòng chân & ánh sáng nhân vật</span>
+              </div>
               <div className="flex flex-wrap items-center gap-2.5">
                 {AVATAR_NEON_COLORS.map((hex) => {
                   const selected = color.toLowerCase() === hex.toLowerCase();
